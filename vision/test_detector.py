@@ -85,6 +85,25 @@ class DetectorTests(unittest.TestCase):
         detector.update(None, 1.4)
         self.assertEqual(detector.update(raw, 1.5).distraction_duration, 0)
 
+    def test_no_face_warns_at_every_full_minute(self):
+        results = sequence(DriverStateDetector(), None, 125)
+        fired = [(i, r.event_type, r.score) for i, r in enumerate(results) if r.should_record]
+        self.assertEqual(fired, [(600, 'sem_rosto', .7), (1200, 'sem_rosto', .7)])
+
+    def test_brief_face_keeps_count_and_real_face_resets_it(self):
+        detector = DriverStateDetector()
+        sequence(detector, None, 50)
+        detector.update(NORMAL, 50.1)  # um quadro com rosto: dentro da tolerância
+        results = [detector.update(None, 50.2 + i / 10) for i in range(100)]
+        self.assertEqual([r.event_type for r in results if r.should_record], ['sem_rosto'])
+
+        detector = DriverStateDetector()
+        sequence(detector, None, 50)
+        for i in range(10):  # 1 s com rosto
+            detector.update(NORMAL, 50.1 + i / 10)
+        results = [detector.update(None, 51.1 + i / 10) for i in range(100)]
+        self.assertFalse(any(r.should_record for r in results))
+
 
 if __name__ == '__main__':
     unittest.main()

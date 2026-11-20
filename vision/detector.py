@@ -15,6 +15,8 @@ from config import (
     EYES_CLOSED_DURATION_S,
     GRACE_PERIOD_S,
     MAR_THRESHOLD,
+    NO_FACE_DURATION_S,
+    NO_FACE_GRACE_S,
     PITCH_THRESHOLD,
     YAW_THRESHOLD,
     YAWN_DURATION_S,
@@ -32,7 +34,7 @@ class DetectionResult:
     Resultado imutavel da avaliacao temporal do estado do condutor:
     - driver_state: Estado visual atual (NORMAL, BOCEJANDO, FADIGA, DISTRAIDO, SEM_ROSTO)
     - should_record: True exclusivamente no frame exato em que o evento deve ser persistido
-    - event_type: "fadiga" ou "distracao" quando should_record=True, ou None caso contrario
+    - event_type: "fadiga", "distracao" ou "sem_rosto" quando should_record=True, ou None caso contrario
     - score: Severidade continua entre 0.0 e 1.0 (iniciando em 0.70 ao cruzar o limiar)
     - eyes_closed_duration: Tempo de sinal ocular baixo validado pela calibração (segundos)
     - yawn_duration: Tempo acumulado com abertura bucal de bocejo (segundos)
@@ -156,6 +158,7 @@ class DriverStateDetector:
         yawn_duration_s: float = YAWN_DURATION_S,
         distraction_duration_s: float = DISTRACTION_DURATION_S,
         grace_period_s: float = GRACE_PERIOD_S,
+        no_face_duration_s: float = NO_FACE_DURATION_S,
     ):
         self.ear_threshold = ear_threshold  # compatibilidade: não decide fechamento isoladamente
         self.mar_threshold = mar_threshold
@@ -176,11 +179,28 @@ class DriverStateDetector:
         self.distraction_tracker = TemporalConditionTracker(
             distraction_duration_s, grace_period_s
         )
+        # Sem rosto: um rosto visto por mais de NO_FACE_GRACE_S zera a contagem.
+        self.no_face_duration_s = no_face_duration_s
+        self.no_face_tracker = TemporalConditionTracker(no_face_duration_s, NO_FACE_GRACE_S)
+        self._no_face_warnings = 0  # minutos cheios já avisados neste episódio
 
     def reset(self) -> None:
         """Descarta episódios anteriores ao entrar ou sair de uma calibração."""
-        for tracker in (self.eyes_tracker, self.yawn_tracker, self.distraction_tracker):
+        for tracker in (self.eyes_tracker, self.yawn_tracker, self.distraction_tracker,
+                        self.no_face_tracker):
             tracker.reset()
+        self._no_face_warnings = 0
+
+    def _no_face_warning(self, no_face: bool, now: float) -> bool:
+        """
+        True a cada minuto cheio sem rosto (60 s, 120 s...). A visão não sabe
+        se o carro anda: o principal descarta o aviso com o carro parado, e o
+        seguinte pega a câmera tampada desde antes da partida.
+        """
+        minutes = int(self.no_face_tracker.update(no_face, now) // self.no_face_duration_s)
+        warn = minutes > self._no_face_warnings
+        self._no_face_warnings = minutes
+        return warn
 
     def update(self, metrics: Optional[FrameMetrics], now: float) -> DetectionResult:
         """
@@ -193,18 +213,20 @@ class DriverStateDetector:
             eyes_dur = 0.0
             yawn_dur = self.yawn_tracker.update(False, now)
             distr_dur = self.distraction_tracker.update(False, now)
+            warn = self._no_face_warning(True, now)
 
             return DetectionResult(
                 driver_state="SEM_ROSTO",
-                should_record=False,
-                event_type=None,
-                score=0.0,
+                should_record=warn,
+                event_type="sem_rosto" if warn else None,
+                score=0.70 if warn else 0.0,
                 eyes_closed_duration=eyes_dur,
                 yawn_duration=yawn_dur,
                 distraction_duration=distr_dur,
             )
 
         # Caso 2: Rosto detectado - avalia condicoes booleanas instantaneas
+        self._no_face_warning(False, now)
         is_eyes_closed = metrics.eye_closure is True
         if metrics.eye_closure is None:
             self.eyes_tracker.reset()

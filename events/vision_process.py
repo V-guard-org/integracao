@@ -279,8 +279,8 @@ class VisionProcess:
             log.error("visão: falha ao gravar o evento %s: %s", data["type"], exc)
             return
         if event_id is None:
-            log.info("visão: evento %s dentro da espera entre eventos do mesmo tipo: não gravado",
-                     data["type"])
+            log.info("visão: evento %s não gravado (espera entre eventos do mesmo tipo, "
+                     "ou sem rosto com o carro parado)", data["type"])
             return
         self.events[data["type"]] += 1
         # A mesma linha de antes do processo filho: a bancada guiada a lê.

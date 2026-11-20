@@ -97,6 +97,12 @@ PITCH_THRESHOLD: float = 20.0     # Graus de rotação vertical para caracteriza
 EYES_CLOSED_DURATION_S: float = 1.0   # Evidência ocular auxiliar; não dispara fadiga isoladamente
 YAWN_DURATION_S: float = 1.5          # Abertura bucal contínua para diferenciar bocejo de fala
 DISTRACTION_DURATION_S: float = 2.0   # Desvio contínuo de rotação para classificar como distração
+# Sem rosto: um aviso a cada minuto cheio sem rosto. O principal só grava com
+# o carro andando (events/event_manager.py), por isso o aviso se repete.
+NO_FACE_DURATION_S: float = 60.0
+# Rosto visto por mais que isto zera a contagem. Maior que o GRACE_PERIOD_S:
+# a 10-14 FPS, um quadro falso de rosto não pode zerar um minuto inteiro.
+NO_FACE_GRACE_S: float = 1.0
 
 # Tolerância a ruído (o cooldown entre eventos fica em events/event_manager.py)
 GRACE_PERIOD_S: float = 0.15          # Tolerância a ruído ou interrupção breve de sinal

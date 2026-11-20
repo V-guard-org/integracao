@@ -171,6 +171,28 @@ class EventTest(Folder):
         self.assertIsNotNone(manager.record_event("fadiga", 0.9, JPEG, 1005.0))
         self.assertEqual(len(manager.pending_events()), 3)
 
+    def test_no_face_only_with_the_car_moving(self):
+        manager = self.open()
+        with self.assertLogs("events", "INFO"):
+            self.assertIsNone(manager.record_event("sem_rosto", 0.7, JPEG, 1000.0))     # sem velocidade
+            manager.update("obd", {"speed": 0}, 1059.5)
+            self.assertIsNone(manager.record_event("sem_rosto", 0.7, JPEG, 1060.0))     # parado
+            manager.update("obd", {}, 1119.5)                                           # OBD sem dado: vale o GPS
+            manager.update("gps", {"lat": -25.4, "lon": -49.2, "speed": 2.0}, 1119.5)
+            self.assertIsNone(manager.record_event("sem_rosto", 0.7, JPEG, 1120.0))     # ruído do GPS parado
+            manager.update("gps", {"lat": -25.4, "lon": -49.2, "speed": 40.0}, 1179.5)
+            self.assertIsNone(manager.record_event("sem_rosto", 0.7, JPEG, 1184.0))     # GPS de 4,5 s: velho
+        self.assertIsNotNone(manager.record_event("sem_rosto", 0.7, JPEG, 1180.0))
+        self.assertEqual([e["type"] for e in manager.pending_events()], ["sem_rosto"])
+
+    def test_no_face_waits_5_min_after_a_recorded_one(self):
+        manager = self.open()
+        for minute in range(7):
+            ts = 1000.0 + 60 * minute
+            manager.update("obd", {"speed": 50}, ts - 0.5)
+            manager.record_event("sem_rosto", 0.7, JPEG, ts)
+        self.assertEqual([e["ts"] for e in manager.pending_events()], [1000.0, 1300.0])
+
     def test_jpeg_is_required(self):
         manager = self.open()
         for jpeg in (None, b""):

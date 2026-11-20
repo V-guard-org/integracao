@@ -45,6 +45,16 @@ log = logging.getLogger("events")
 # geraria um evento por quadro enquanto a boca estivesse aberta.
 EVENT_COOLDOWN = 5.0
 
+# Sem rosto: a visão avisa a cada minuto sem rosto, sem saber se o carro
+# anda. Só é gravado com o carro acima de MOVING_KMH (o "Em movimento" do
+# painel), pela velocidade do OBD ou, sem ela, do GPS, de no máximo
+# SNAPSHOT_MAX_AGE. Sem velocidade conhecida, não é gravado. Depois de um
+# gravado, os avisos seguintes esperam NO_FACE_COOLDOWN: uma câmera tampada
+# a viagem toda vira um evento a cada 5 min, não a cada minuto.
+NO_FACE = "sem_rosto"
+MOVING_KMH = 3.0
+NO_FACE_COOLDOWN = 300.0
+
 # O retrato do evento deixa de fora a amostra de um sensor mais velha que
 # isto, contando a partir do ts do evento.
 SNAPSHOT_MAX_AGE = 3.0
@@ -281,21 +291,23 @@ class EventManager:
 
     def record_event(self, type, score, jpeg, ts=None):
         """
-        Registra um evento ("fadiga", "distracao") com o retrato da
-        telemetria e a foto (os bytes do JPEG, obrigatória).
+        Registra um evento ("fadiga", "distracao", "sem_rosto") com o
+        retrato da telemetria e a foto (os bytes do JPEG, obrigatória).
 
         O ts é arredondado ao milissegundo: a chave no servidor é
         (device_id, ts, type), e o reenvio tem de mandar o mesmo número.
 
         Devolve o id local (inteiro), ou None dentro do EVENT_COOLDOWN do
-        último evento do mesmo tipo.
+        último evento do mesmo tipo (NO_FACE_COOLDOWN no sem rosto) e no
+        sem rosto com o carro parado ou sem velocidade.
         """
         if not jpeg:
             raise ValueError("o evento precisa da foto (JPEG)")
         ts = round(time.time() if ts is None else ts, 3)
+        cooldown = NO_FACE_COOLDOWN if type == NO_FACE else EVENT_COOLDOWN
 
         with self._lock:
-            if ts - self._last_event.get(type, float("-inf")) < EVENT_COOLDOWN:
+            if ts - self._last_event.get(type, float("-inf")) < cooldown:
                 return None
 
             photo = "%d-%s.jpg" % (round(ts * 1000), type)
@@ -311,6 +323,14 @@ class EventManager:
                 source: sample for source, sample in self._latest.items()
                 if ts - sample["ts"] <= SNAPSHOT_MAX_AGE
             }
+            if type == NO_FACE:
+                speed = snapshot.get("obd", {}).get("speed")
+                if speed is None:
+                    speed = snapshot.get("gps", {}).get("speed")
+                if speed is None or speed <= MOVING_KMH:
+                    log.info("sem rosto com o carro %s: não gravado",
+                             "sem velocidade conhecida" if speed is None else "parado (%g km/h)" % speed)
+                    return None
 
             # A foto vai para o disco ANTES da linha no banco: o banco
             # nunca aponta para um arquivo que não existe.
