@@ -15,9 +15,10 @@
 #   ~/vguard/carro.sh log        acompanha o log (Ctrl+C só para de mostrar; o principal continua)
 #   ~/vguard/carro.sh parar      encerra o principal e o túnel. Antes de tirar a chave: parar e sudo poweroff
 #
-# A câmera é escolhida como no --source auto do integracao #22: a webcam USB, se houver uma em
-# /dev/v4l/by-id/; senão, a OV5647 no CSI. CAMERA=usb ou CAMERA=csi na frente força uma delas.
-# Cada câmera tem a própria calibração (calibration-driver-usb.json, -ir.json e -dia.json).
+# A câmera, nesta ordem (Thiago, 07/12): a OV5647 no CSI; se ela não estiver ligada, uma webcam
+# USB; sem nenhuma das duas, o aviso de que não achou câmera. CAMERA=csi ou CAMERA=usb na frente
+# força uma delas. Cada câmera tem a própria calibração (calibration-driver-ir.json, -dia.json e
+# -usb.json). Com o principal rodando, vale a câmera com que ele subiu.
 # A OV5647 fica com o perfil infravermelho (--infrared). Para o perfil de dia dela, rode tudo com
 # DIA=1 na frente (DIA=1 ~/vguard/carro.sh calibrar, DIA=1 ~/vguard/carro.sh). Com a webcam, o DIA
 # não muda nada. A taxa do OBD é 12,5 pedidos/s; OBD_HZ=5 na frente usa outra.
@@ -32,32 +33,13 @@ CODIGO=$HOME/vguard/integracao
 PY_PRINCIPAL=$HOME/vguard/venv-principal/bin/python
 PY_VISAO=$CODIGO/.venv/bin/python
 OBD_HZ=${OBD_HZ:-12.5}
-WEBCAM=$(ls /dev/v4l/by-id/usb-*-video-index0 2>/dev/null | head -1)
-case "${CAMERA:-auto}" in
-  usb) TIPO=usb;;
-  csi) TIPO=csi;;
-  *)   if [ -n "$WEBCAM" ]; then TIPO=usb; else TIPO=csi; fi;;
-esac
-if [ "$TIPO" = usb ]; then
-  # Pelo nome fixo, e não pelo número: com a OV5647 ligada, o /dev/video0 é a CSI (proposta §6.6).
-  # O perfil fica preso a esta webcam: outra webcam pede outra calibração.
-  CAM_ARGS=(--source "$WEBCAM")
-  CONTEXTO="source=$WEBCAM;camera=0;infrared=False"
-  PERFIL=$DADOS/calibration-driver-usb.json
-  MODO="webcam USB"
-elif [ "${DIA:-0}" = 1 ]; then
-  CAM_ARGS=(--source picamera2)
-  CONTEXTO="source=picamera2;camera=0;infrared=False"
-  PERFIL=$DADOS/calibration-driver-dia.json
-  MODO="OV5647, perfil de dia"
-else
-  CAM_ARGS=(--source picamera2 --infrared)
-  # O mesmo context e o mesmo nome do perfil da CSI no --source auto (integracao #22).
-  CONTEXTO="source=picamera2;camera=0;infrared=True"
-  PERFIL=$DADOS/calibration-driver-ir.json
-  MODO="OV5647, perfil infravermelho"
-fi
+V4L_DIR=${V4L_DIR:-/dev/v4l/by-id}      # outra pasta só nos testes (tools/test_carro.py)
 PID_PRINCIPAL=$DADOS/principal.pid
+CAMERA_EM_USO=$DADOS/camera.em-uso     # a câmera com que o principal subiu: tipo, webcam e DIA
+# Preenchidos pelo escolher_camera, só nos comandos que usam a câmera (verificar, calibrar e subir):
+# procurar a OV5647 leva alguns segundos.
+TIPO=nenhuma; WEBCAM=""; CSI_ACHADA=0; DIA_USADO=0
+CAM_ARGS=(); CONTEXTO=""; PERFIL=""; MODO="câmera não escolhida"
 PID_TUNEL=$DADOS/tunel.pid
 # Diferente da demo.sh, mostra as mudanças do obd e do sd do ESP32: no carro, são o que importa.
 FILTRO='^W0000|^INFO: Created|cpuinfo|absl|^WARNING: All log|landmark_projection|inference_feedback|ESP32 (obd_hz|imu|estado):|esp32: ESP32: IMU'
@@ -171,25 +153,79 @@ tunel() {
   caminho
 }
 
-# ---------------------------------------------------------------- aparelhos
-camera() {
-  if vivo "$PID_PRINCIPAL"; then ok "câmera em uso pelo principal"; return 0; fi
-  if [ "$TIPO" = usb ]; then
-    if [ -n "$WEBCAM" ] && [ -e "$WEBCAM" ]; then
-      ok "webcam USB em $(readlink -f "$WEBCAM") ($(basename "$WEBCAM" | sed 's/^usb-//; s/-video-index0$//'))"
-    else
-      falha "webcam USB não encontrada em /dev/v4l/by-id/: ligue a USB dela direto na Pi e rode de novo"
-      return 1
-    fi
-  elif timeout 20 rpicam-hello --list-cameras 2>/dev/null | grep -q ov5647; then
-    ok "OV5647 no CSI ($MODO)"
+# ---------------------------------------------------------------- a câmera
+tem_ov5647()   { timeout 20 rpicam-hello --list-cameras 2>/dev/null | grep -q ov5647; }
+achar_webcam() { ls "$V4L_DIR"/usb-*-video-index0 2>/dev/null | head -1; }
+
+escolher_camera() {
+  local dia=${DIA:-0}
+  WEBCAM=$(achar_webcam); CSI_ACHADA=0
+  if vivo "$PID_PRINCIPAL" && [ -s "$CAMERA_EM_USO" ]; then
+    { read -r TIPO; read -r WEBCAM; read -r dia; } < "$CAMERA_EM_USO"
   else
-    falha "nenhuma câmera: nem webcam USB em /dev/v4l/by-id/, nem a OV5647 no rpicam-hello --list-cameras."
-    echo "        Com webcam USB: ligue-a direto na Pi (ls /dev/v4l/by-id/ tem de mostrar um usb-...-video-index0)."
-    echo "        Com a OV5647: com a Pi DESLIGADA e fora da tomada, confira o cabo flat no conector CAMERA."
-    return 1
+    case "${CAMERA:-auto}" in
+      csi) TIPO=csi;;
+      usb) TIPO=usb;;
+      *)   if tem_ov5647; then TIPO=csi; CSI_ACHADA=1
+           elif [ -n "$WEBCAM" ]; then TIPO=usb
+           else TIPO=nenhuma; fi;;
+    esac
   fi
+  DIA_USADO=$dia
+  case "$TIPO" in
+    csi)
+      if [ "$dia" = 1 ]; then
+        CAM_ARGS=(--source picamera2)
+        CONTEXTO="source=picamera2;camera=0;infrared=False"
+        PERFIL=$DADOS/calibration-driver-dia.json
+        MODO="OV5647, perfil de dia"
+      else
+        CAM_ARGS=(--source picamera2 --infrared)
+        # O mesmo context e o mesmo nome do perfil da CSI no --source auto (integracao #22).
+        CONTEXTO="source=picamera2;camera=0;infrared=True"
+        PERFIL=$DADOS/calibration-driver-ir.json
+        MODO="OV5647, perfil infravermelho"
+      fi;;
+    usb)
+      # Pelo nome fixo, e não pelo número: com a OV5647 ligada, o /dev/video0 é a CSI (proposta §6.6).
+      # O perfil fica preso a esta webcam: outra webcam pede outra calibração.
+      CAM_ARGS=(--source "$WEBCAM")
+      CONTEXTO="source=$WEBCAM;camera=0;infrared=False"
+      PERFIL=$DADOS/calibration-driver-usb.json
+      MODO="webcam USB";;
+    *)
+      TIPO=nenhuma; CAM_ARGS=(); CONTEXTO=""; PERFIL=""
+      MODO="nenhuma câmera";;
+  esac
 }
+
+camera() {
+  if vivo "$PID_PRINCIPAL"; then ok "câmera em uso pelo principal ($MODO)"; return 0; fi
+  case "$TIPO" in
+    csi)
+      if [ "$CSI_ACHADA" = 1 ] || tem_ov5647; then
+        ok "OV5647 no CSI ($MODO)"
+      else
+        falha "a OV5647 não aparece no rpicam-hello --list-cameras: com a Pi DESLIGADA e fora da tomada, confira o cabo flat no conector CAMERA"
+        return 1
+      fi;;
+    usb)
+      if [ -n "$WEBCAM" ] && [ -e "$WEBCAM" ]; then
+        ok "webcam USB em $(readlink -f "$WEBCAM") ($(basename "$WEBCAM" | sed 's/^usb-//; s/-video-index0$//'))"
+        [ "${CAMERA:-auto}" = auto ] && echo "        (a OV5647 não foi achada no CSI, por isso a webcam)"
+      else
+        falha "webcam USB não encontrada em $V4L_DIR/: ligue a USB dela direto na Pi e rode de novo"
+        return 1
+      fi;;
+    *)
+      falha "nenhuma câmera encontrada: nem a OV5647 no CSI, nem uma webcam USB"
+      echo "        Com a OV5647: com a Pi DESLIGADA e fora da tomada, confira o cabo flat no conector CAMERA."
+      echo "        Com uma webcam USB: ligue-a direto na Pi (ls $V4L_DIR/ tem de mostrar um usb-...-video-index0)."
+      return 1;;
+  esac
+}
+
+# ---------------------------------------------------------------- aparelhos
 
 aparelhos() {
   titulo "ESP32, câmera, modem e segredos"
@@ -231,6 +267,7 @@ EOF
 
 perfil() {   # $1 = "so-conferir": não pergunta
   titulo "Perfil da calibração ($MODO)"
+  if [ "$TIPO" = nenhuma ]; then falha "sem câmera, não há perfil a conferir"; return 1; fi
   if [ -f "$PERFIL" ] && confere_perfil "$PERFIL"; then
     echo "  feito em $(date -r "$PERFIL" '+%d/%m às %H:%M')"
     [ "${1:-}" = so-conferir ] && { ok "perfil em $PERFIL"; return 0; }
@@ -282,8 +319,9 @@ subir() {
       VGUARD_BACKEND="$BACKEND" VGUARD_TOKEN_FILE="$SEGREDOS/token-$DEVICE" \
       "$PY_PRINCIPAL" -B vguard.py --headless "${CAM_ARGS[@]}" --calibration-file "$PERFIL" \
       > "$log" 2>&1 < /dev/null &
+  printf '%s\n%s\n%s\n' "$TIPO" "$WEBCAM" "$DIA_USADO" > "$CAMERA_EM_USO"
   sleep 1
-  echo "  subindo (pid $(cat "$PID_PRINCIPAL")); log em $log"
+  echo "  subindo (pid $(cat "$PID_PRINCIPAL"), $MODO); log em $log"
   echo "  esperando a visão, o MQTT e o ESP32 (até 60 s)..."
   local i
   for i in $(seq 1 30); do
@@ -324,6 +362,7 @@ esp32_obd() {
 # ---------------------------------------------------------------- comandos
 verificar() {
   echo "V-GUARD: conferindo a Pi para o carro ($(date '+%d/%m %H:%M')), sem subir nada"
+  escolher_camera
   local erro=0
   aparelhos || erro=1
   rede so-conferir || erro=1
@@ -368,6 +407,7 @@ parar() {
 
 case "${1:-}" in
   "")
+    escolher_camera
     echo "V-GUARD: preparando a Pi para o carro ($(date '+%d/%m %H:%M'); $MODO; OBD a $OBD_HZ pedidos/s)"
     if vivo "$PID_PRINCIPAL"; then
       echo "O principal já está rodando. Para recomeçar: ~/vguard/carro.sh parar  e depois  ~/vguard/carro.sh"
@@ -386,7 +426,7 @@ case "${1:-}" in
     echo "  Se a câmera sair do lugar: parar, ${DIA:+DIA=1 }~/vguard/carro.sh calibrar (na tela) e subir de novo"
     ;;
   verificar) verificar;;
-  calibrar)  calibrar;;
+  calibrar)  escolher_camera; calibrar;;
   status)    status;;
   log)       l=$(log_atual); [ -n "$l" ] || { echo "sem log ainda"; exit 1; }
              echo "(Ctrl+C para de mostrar; o principal continua)"; tail -n 30 -f "$l" | grep --line-buffered -vE "$FILTRO|INFO pi: Pi: ";;

@@ -329,8 +329,8 @@ Os limiares da visão (EAR, MAR, yaw, pitch e tempos) ficam em `vision/config.py
 
 O script que deixa a Pi pronta para o ensaio no carro e sobe o principal: confere o ESP32, a câmera, o modem,
 a rede pelo 4G e os segredos; abre o túnel do MQTT; calibra o motorista na tela da Pi; e mostra o OBD no `status`.
-A câmera é a webcam USB, se houver uma em `/dev/v4l/by-id/`, senão a OV5647 no CSI (`CAMERA=usb` ou `CAMERA=csi`
-força uma delas). Na Pi, ele fica em `~/vguard/carro.sh`, copiado sem trocar o ramo do clone:
+A câmera, nesta ordem: a OV5647 no CSI; se ela não estiver ligada, uma webcam USB (pelo nome fixo em
+`/dev/v4l/by-id/`); sem nenhuma das duas, o aviso de que não achou câmera. `CAMERA=csi` ou `CAMERA=usb` força uma delas. Na Pi, ele fica em `~/vguard/carro.sh`, copiado sem trocar o ramo do clone:
 
 ```bash
 git fetch origin <ramo> && git show <commit>:tools/carro.sh > ~/vguard/carro.sh && chmod +x ~/vguard/carro.sh
