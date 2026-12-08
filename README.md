@@ -407,6 +407,21 @@ VGUARD_WIFI=<a rede da bancada> \
   --seconds 300 --evento-a 60 --data-dir /home/vguard/vguard/dados-ensaio-1
 ```
 
+## A APN do modem (troca do chip)
+
+O código não depende da operadora: a APN e o usuário e a senha dela ficam gravados no próprio modem
+(contexto 1). Com o chip da Claro, são `claro.com.br`, `claro` e `claro`. Ao trocar o chip, a
+`tools/modem_apn.py` (só a biblioteca padrão) mostra e grava a nova, com o principal parado:
+
+```bash
+python3 tools/modem_apn.py                       # só mostra: chip, operadora, registro, sinal e APN
+python3 tools/modem_apn.py --apn zap.vivo.com.br --user vivo --password vivo
+```
+
+Com o `--apn`, ela grava, confere pela leitura, reinicia o modem (`AT+CRESET`) e testa o ping pelo `usb0`.
+Ela acha a porta AT pelo nome fixo (`/dev/serial/by-id/*SIMCom*if04-port0`) e não varre as `ttyUSB`, porque
+abrir a porta do ESP32 o reinicia. Recusa rodar se outro programa estiver com a porta aberta.
+
 ## O que fica no SD
 
 ```
@@ -450,7 +465,7 @@ python3 -B vision/test_calibration.py
 (cd events && python3 test_event_manager.py && python3 test_event_sender.py && python3 test_sync.py && python3 test_esp32_reader.py && python3 test_gps_reader.py && python3 test_pi_monitor.py && python3 test_vision_process.py)
 (cd events && /home/vguard/vguard/venv-principal/bin/python test_mqtt_publisher.py)     # o MQTT: paho e mosquitto
 python3 -B test_vguard.py
-(cd tools && python3 test_vision_bench.py)
+(cd tools && python3 test_vision_bench.py && python3 test_modem_apn.py)
 ```
 
 Se já estiver dentro de `vision/` ou `events/`, rode só os `python3 test_*.py`.
