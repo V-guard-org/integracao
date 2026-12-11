@@ -325,6 +325,23 @@ inteiro, e um `| tee` morreria junto, antes de escrever o resumo.
 | `VGUARD_MQTT_PASSWORD_FILE` | vazio             | Arquivo com a senha do MQTT; na bancada, `~/vguard-mqtt/senha` |
 Os limiares da visão (EAR, MAR, yaw, pitch e tempos) ficam em `vision/config.py`.
 
+## No carro: `tools/carro.sh`
+
+O script que deixa a Pi pronta para o ensaio no carro e sobe o principal: confere o ESP32, a câmera, o modem,
+a rede pelo 4G e os segredos; abre o túnel do MQTT; calibra o motorista na tela da Pi; e mostra o OBD no `status`.
+A câmera, nesta ordem: a OV5647 no CSI; se ela não estiver ligada, uma webcam USB (pelo nome fixo em
+`/dev/v4l/by-id/`); sem nenhuma das duas, o aviso de que não achou câmera. `CAMERA=csi` ou `CAMERA=usb` força uma delas.
+Sem o modem, `REDE=wifi` na frente usa o Wi-Fi da Pi (`wlan0`) no lugar do 4G, sem o GPS, que é o do modem
+(`REDE=wifi ~/vguard/carro.sh`); com o principal rodando, o `status` vale a rede com que ele subiu.
+Na Pi, ele fica em `~/vguard/carro.sh`, copiado sem trocar o ramo do clone:
+
+```bash
+git fetch origin <ramo> && git show <commit>:tools/carro.sh > ~/vguard/carro.sh && chmod +x ~/vguard/carro.sh
+~/vguard/carro.sh verificar     # só confere
+~/vguard/carro.sh calibrar      # num terminal da TELA da Pi (compartilhamento de tela do Connect)
+~/vguard/carro.sh               # sobe tudo; depois: status, log e parar
+```
+
 ## Leitor do ESP32
 
 O ESP32 (repositório `firmware_esp32`) fica na USB da Pi e manda linhas de texto
@@ -449,6 +466,7 @@ python3 -B vision/test_calibration.py
 ```bash
 (cd events && python3 test_event_manager.py && python3 test_event_sender.py && python3 test_sync.py && python3 test_esp32_reader.py && python3 test_gps_reader.py && python3 test_pi_monitor.py && python3 test_vision_process.py)
 (cd events && /home/vguard/vguard/venv-principal/bin/python test_mqtt_publisher.py)     # o MQTT: paho e mosquitto
+(cd tools && python3 test_carro.py)      # o tools/carro.sh, sem a Pi
 python3 -B test_vguard.py
 (cd tools && python3 test_vision_bench.py)
 ```
