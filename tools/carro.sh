@@ -22,6 +22,9 @@
 # A OV5647 fica com o perfil infravermelho (--infrared). Para o perfil de dia dela, rode tudo com
 # DIA=1 na frente (DIA=1 ~/vguard/carro.sh calibrar, DIA=1 ~/vguard/carro.sh). Com a webcam, o DIA
 # não muda nada. A taxa do OBD é 12,5 pedidos/s; OBD_HZ=5 na frente usa outra.
+# A rede é o 4G do modem (usb0). Sem o modem, REDE=wifi na frente usa o Wi-Fi (wlan0) no lugar
+# dele, sem o GPS, que é o do modem (REDE=wifi ~/vguard/carro.sh verificar, REDE=wifi ~/vguard/carro.sh).
+# Com o principal rodando, vale a rede com que ele subiu.
 set -u
 
 VM=137.131.134.255
@@ -52,8 +55,67 @@ titulo(){ printf '\n\033[1m== %s\033[0m\n' "$*"; }
 vivo()  { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
 log_atual() { ls -t "$DADOS"/principal-*.log 2>/dev/null | head -1; }
 
+# A rede, como a câmera: com o principal rodando, a com que ele subiu; senão, a do REDE.
+REDE_EM_USO=$DADOS/rede.em-uso
+if vivo "$PID_PRINCIPAL" && [ -s "$REDE_EM_USO" ]; then REDE_USADA=$(cat "$REDE_EM_USO"); else REDE_USADA=${REDE:-4g}; fi
+case "$REDE_USADA" in
+  4g)   REDE_NOME=4G;;
+  wifi) REDE_NOME=Wi-Fi;;
+  *)    echo "REDE=$REDE_USADA: use REDE=4g (o padrão) ou REDE=wifi"; exit 1;;
+esac
+
 # ---------------------------------------------------------------- rede
 rede() {   # $1 = "so-conferir": não espera nem põe a rota
+  if [ "$REDE_USADA" = wifi ]; then
+    rede_wifi || return 1
+  else
+    rede_4g "${1:-}" || return 1
+  fi
+
+  local codigo i
+  codigo=$(curl -s -o /dev/null -w '%{http_code}' --max-time 25 "$BACKEND/" || true)
+  if [ -n "$codigo" ] && [ "$codigo" != "000" ]; then
+    ok "o backend responde (HTTP $codigo)"
+  elif [ "$REDE_USADA" = wifi ]; then
+    falha "o backend não respondeu em 25 s: o Wi-Fi tem internet? Confira a rede (ou o roteador do celular) e rode de novo."
+    return 1
+  else
+    falha "o backend não respondeu em 25 s: sinal fraco? Confira as antenas e rode de novo."
+    return 1
+  fi
+
+  for i in $(seq 1 30); do
+    [ "$(timedatectl show -p NTPSynchronized --value)" = yes ] && break
+    [ "${1:-}" = so-conferir ] && break
+    [ "$i" = 1 ] && echo "  esperando o relógio sincronizar (até 60 s)..."
+    sleep 2
+  done
+  if [ "$(timedatectl show -p NTPSynchronized --value)" = yes ]; then
+    ok "relógio sincronizado: $(date '+%d/%m/%Y %H:%M:%S')"
+  else
+    aviso "o relógio ainda não sincronizou ($(date '+%d/%m %H:%M')). Sem a hora, a Pi não manda o \$H, e o ESP32 entra sozinho no modo autônomo depois de 120 s (t desde o boot no SD dele)."
+  fi
+}
+
+# REDE=wifi: o Wi-Fi no lugar do modem. O servidor sai pela rota padrão, sem rota posta à mão.
+rede_wifi() {
+  titulo "Rede: o Wi-Fi (wlan0), sem o 4G (REDE=wifi)"
+  local ip dev
+  ip=$(ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
+  if [ -z "$ip" ]; then
+    falha "o wlan0 não tem endereço: conecte a Pi ao Wi-Fi e rode de novo"
+    return 1
+  fi
+  ok "wlan0 com o endereço $ip"
+  dev=$(ip -o route get "$VM" 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="dev") print $(i+1)}')
+  if [ "$dev" = wlan0 ]; then
+    ok "o servidor ($VM) sai pelo Wi-Fi"
+  else
+    aviso "o tráfego até o servidor sairia pelo ${dev:-nada}, e não pelo Wi-Fi: o modem ainda está na USB da Pi?"
+  fi
+}
+
+rede_4g() {   # $1 = "so-conferir": não espera nem põe a rota
   titulo "Rede: o modem 4G (usb0)"
   local ip="" i
   for i in $(seq 1 45); do
@@ -83,27 +145,7 @@ rede() {   # $1 = "so-conferir": não espera nem põe a rota
   fi
   [ "$(ip -o route get "$VM" | awk '{for (i=1;i<NF;i++) if ($i=="dev") print $(i+1)}')" = usb0 ] &&
     ok "o servidor ($VM) sai pelo 4G"
-
-  local codigo
-  codigo=$(curl -s -o /dev/null -w '%{http_code}' --max-time 25 "$BACKEND/" || true)
-  if [ -n "$codigo" ] && [ "$codigo" != "000" ]; then
-    ok "o backend responde (HTTP $codigo)"
-  else
-    falha "o backend não respondeu em 25 s: sinal fraco? Confira as antenas e rode de novo."
-    return 1
-  fi
-
-  for i in $(seq 1 30); do
-    [ "$(timedatectl show -p NTPSynchronized --value)" = yes ] && break
-    [ "${1:-}" = so-conferir ] && break
-    [ "$i" = 1 ] && echo "  esperando o relógio sincronizar (até 60 s)..."
-    sleep 2
-  done
-  if [ "$(timedatectl show -p NTPSynchronized --value)" = yes ]; then
-    ok "relógio sincronizado: $(date '+%d/%m/%Y %H:%M:%S')"
-  else
-    aviso "o relógio ainda não sincronizou ($(date '+%d/%m %H:%M')). Sem a hora, a Pi não manda o \$H, e o ESP32 entra sozinho no modo autônomo depois de 120 s (t desde o boot no SD dele)."
-  fi
+  return 0
 }
 
 # ---------------------------------------------------------------- por onde os dados saem
@@ -112,6 +154,21 @@ caminho() {
   ip4g=$(ip -4 -o addr show usb0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
   dev=$(ip -o route get "$VM" 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="dev") print $(i+1)}')
   origem=$(ss -tn | awk -v d="$VM:22" '$5==d {print $4; exit}' | sed 's/:[0-9]*$//')
+  if [ "$REDE_USADA" = wifi ]; then
+    if [ -z "$dev" ]; then
+      falha "sem rota até o servidor: o Wi-Fi caiu? Confira a rede da Pi"
+    elif [ "$dev" = wlan0 ]; then
+      ok "a rota até o servidor é pelo Wi-Fi (wlan0; REDE=wifi)"
+    else
+      aviso "a rota até o servidor é pelo $dev, e não pelo Wi-Fi (REDE=wifi)"
+    fi
+    if [ -z "$origem" ]; then
+      echo "  (o túnel do MQTT não está aberto agora)"
+    else
+      ok "o túnel do MQTT saiu de $origem"
+    fi
+    return 0
+  fi
   if [ "$dev" = usb0 ]; then
     ok "a rota até o servidor é pelo 4G (usb0, $ip4g)"
   else
@@ -234,7 +291,9 @@ aparelhos() {
   if [ -n "$esp" ]; then ok "ESP32 em $(readlink -f "$esp")"; else falha "ESP32 não encontrado: ligue o cabo USB do ESP32 na Pi"; erro=1; fi
   camera || erro=1
   at=$(ls /dev/serial/by-id/*SIMCom*if04-port0 2>/dev/null | head -1)
-  if [ -n "$at" ]; then ok "porta AT do modem (o GPS) em $(readlink -f "$at")"; else aviso "porta AT do modem não encontrada: o principal roda sem GPS"; fi
+  if [ -n "$at" ]; then ok "porta AT do modem (o GPS) em $(readlink -f "$at")"
+  elif [ "$REDE_USADA" = wifi ]; then aviso "sem o modem (REDE=wifi): o principal roda sem GPS"
+  else aviso "porta AT do modem não encontrada: o principal roda sem GPS"; fi
   local f
   for f in ca.crt senha-$DEVICE token-$DEVICE; do
     [ -s "$SEGREDOS/$f" ] || { falha "falta o $SEGREDOS/$f"; erro=1; }
@@ -320,6 +379,7 @@ subir() {
       "$PY_PRINCIPAL" -B vguard.py --headless "${CAM_ARGS[@]}" --calibration-file "$PERFIL" \
       > "$log" 2>&1 < /dev/null &
   printf '%s\n%s\n%s\n' "$TIPO" "$WEBCAM" "$DIA_USADO" > "$CAMERA_EM_USO"
+  echo "$REDE_USADA" > "$REDE_EM_USO"
   sleep 1
   echo "  subindo (pid $(cat "$PID_PRINCIPAL"), $MODO); log em $log"
   echo "  esperando a visão, o MQTT e o ESP32 (até 60 s)..."
@@ -368,7 +428,7 @@ verificar() {
   rede so-conferir || erro=1
   perfil so-conferir || erro=1
   titulo "Resultado"
-  if [ $erro = 0 ]; then ok "tudo pronto: ${DIA:+DIA=1 }~/vguard/carro.sh"; else falha "corrija o que falhou acima"; fi
+  if [ $erro = 0 ]; then ok "tudo pronto: ${DIA:+DIA=1 }${REDE:+REDE=$REDE }~/vguard/carro.sh"; else falha "corrija o que falhou acima"; fi
   return $erro
 }
 
@@ -408,7 +468,7 @@ parar() {
 case "${1:-}" in
   "")
     escolher_camera
-    echo "V-GUARD: preparando a Pi para o carro ($(date '+%d/%m %H:%M'); $MODO; OBD a $OBD_HZ pedidos/s)"
+    echo "V-GUARD: preparando a Pi para o carro ($(date '+%d/%m %H:%M'); $MODO; rede: $REDE_NOME; OBD a $OBD_HZ pedidos/s)"
     if vivo "$PID_PRINCIPAL"; then
       echo "O principal já está rodando. Para recomeçar: ~/vguard/carro.sh parar  e depois  ~/vguard/carro.sh"
       status; exit 0
@@ -419,7 +479,7 @@ case "${1:-}" in
     tunel || exit 1
     subir || exit 1
     titulo "Pronto"
-    echo "  O V-GUARD está rodando e mandando ao servidor pelo 4G."
+    echo "  O V-GUARD está rodando e mandando ao servidor pelo $REDE_NOME."
     echo "  ~/vguard/carro.sh status   o OBD, o ESP32 e por onde os dados saem"
     echo "  ~/vguard/carro.sh log      acompanha os eventos (Ctrl+C só para de mostrar)"
     echo "  ~/vguard/carro.sh parar    encerra; antes de tirar a chave, depois disso: sudo poweroff"
